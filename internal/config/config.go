@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -175,6 +176,8 @@ type Config struct {
 	RedisPassword           string
 	RedisCacheTTL           time.Duration
 	RateLimitProxyPerMinute int
+	BffTrustSecrets         []string
+	TrustedProxyHops        int
 
 	// Microservicios: prefix -> ServiceConfig
 	Microservices map[string]ServiceConfig
@@ -186,6 +189,46 @@ func (c *Config) ProxyRateLimitPerMinute() int {
 		return DefaultProxyRateLimitPerMinute
 	}
 	return c.RateLimitProxyPerMinute
+}
+
+// IsTrustedBffSecret valida en tiempo constante si el secreto coincide con alguno configurado en BFF_TRUST_SECRET
+func (c *Config) IsTrustedBffSecret(provided string) bool {
+	if c == nil || len(c.BffTrustSecrets) == 0 {
+		return false
+	}
+	cleanProvided := strings.TrimSpace(provided)
+	if cleanProvided == "" {
+		return false
+	}
+	matched := false
+	for _, secret := range c.BffTrustSecrets {
+		if subtle.ConstantTimeCompare([]byte(cleanProvided), []byte(secret)) == 1 {
+			matched = true
+		}
+	}
+	return matched
+}
+
+func parseBffTrustSecrets(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return []string{trimmed}, nil
+	}
+	var parsed []string
+	if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+		return nil, fmt.Errorf("error al parsear BFF_TRUST_SECRET: %w", err)
+	}
+	secrets := make([]string, 0, len(parsed))
+	for _, item := range parsed {
+		clean := strings.TrimSpace(item)
+		if clean != "" {
+			secrets = append(secrets, clean)
+		}
+	}
+	return secrets, nil
 }
 
 // DatabaseURL genera la cadena de conexión compatible con pgxpool y PgBouncer
@@ -246,6 +289,16 @@ func Load() (*Config, error) {
 		gatewaySecret = secretKey
 	}
 
+	trustedProxyHops := getEnvInt("TRUSTED_PROXY_HOPS", 0)
+	if trustedProxyHops < 0 {
+		trustedProxyHops = 0
+	}
+
+	bffTrustSecrets, err := parseBffTrustSecrets(getEnv("BFF_TRUST_SECRET", ""))
+	if err != nil {
+		return nil, err
+	}
+
 	cfg := &Config{
 		Port:                     getEnv("PORT", "8000"),
 		SecretKey:                secretKey,
@@ -274,6 +327,8 @@ func Load() (*Config, error) {
 		RedisPassword:           getEnv("REDIS_PASSWORD", ""),
 		RedisCacheTTL:           time.Duration(getEnvInt("REDIS_CACHE_TTL", 60)) * time.Second,
 		RateLimitProxyPerMinute: getEnvInt("RATE_LIMIT_PROXY_PER_MINUTE", DefaultProxyRateLimitPerMinute),
+		BffTrustSecrets:         bffTrustSecrets,
+		TrustedProxyHops:        trustedProxyHops,
 
 		Microservices: make(map[string]ServiceConfig),
 	}

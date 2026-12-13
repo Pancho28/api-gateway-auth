@@ -6,25 +6,28 @@ import (
 	"net/http"
 	"strings"
 
+	"api-gateway/internal/config"
 	"api-gateway/internal/redis"
 	"github.com/go-redis/redis_rate/v10"
 )
 
 type RateLimiter struct {
 	limiter *redis_rate.Limiter
+	cfg     *config.Config
 }
 
-func NewRateLimiter(rdb *redis.Client) *RateLimiter {
+func NewRateLimiter(rdb *redis.Client, cfg *config.Config) *RateLimiter {
 	client := rdb.GetClient()
 	if client == nil {
-		return &RateLimiter{limiter: nil}
+		return &RateLimiter{limiter: nil, cfg: cfg}
 	}
 	return &RateLimiter{
 		limiter: redis_rate.NewLimiter(client),
+		cfg:     cfg,
 	}
 }
 
-// Limit aplica rate limiting con clave basada en usuario (si está autenticado) o IP remota (Solución Vulnerabilidad 5)
+// Limit aplica rate limiting con clave basada en usuario (si está autenticado) o IP resuelta de forma segura
 func (rl *RateLimiter) Limit(rateLimit redis_rate.Limit) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -34,12 +37,12 @@ func (rl *RateLimiter) Limit(rateLimit redis_rate.Limit) func(http.Handler) http
 				return
 			}
 
-			// Clave determinada: prioridad Usuario autenticado en contexto, fallback a IP
+			// Clave determinada: prioridad Usuario autenticado en contexto, fallback a IP confiable
 			key := ""
 			if user := GetUserFromContext(r.Context()); user != nil && user.Email != "" {
 				key = fmt.Sprintf("rate_limit:user:%s", user.Email)
 			} else {
-				ip := getClientIP(r)
+				ip := resolveClientIP(r, rl.cfg)
 				key = fmt.Sprintf("rate_limit:ip:%s", ip)
 			}
 
@@ -62,19 +65,51 @@ func (rl *RateLimiter) Limit(rateLimit redis_rate.Limit) func(http.Handler) http
 	}
 }
 
-func getClientIP(r *http.Request) string {
-	xff := r.Header.Get("X-Forwarded-For")
-	if xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
+// resolveClientIP determina la IP del cliente siguiendo prioridad:
+// 1. Canal BFF confiable (X-Bff-Trust-Secret + X-Forwarded-Client-Ip válida)
+// 2. Proxies confiables (TRUSTED_PROXY_HOPS posiciones desde la derecha en X-Forwarded-For)
+// 3. Fallback directo (r.RemoteAddr)
+func resolveClientIP(r *http.Request, cfg *config.Config) string {
+	if cfg != nil && cfg.IsTrustedBffSecret(r.Header.Get("X-Bff-Trust-Secret")) {
+		if ip := parseValidIP(r.Header.Get("X-Forwarded-Client-Ip")); ip != "" {
+			return ip
+		}
 	}
-	xri := r.Header.Get("X-Real-IP")
-	if xri != "" {
-		return strings.TrimSpace(xri)
+
+	if cfg != nil && cfg.TrustedProxyHops > 0 {
+		xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For"))
+		if xff != "" {
+			parts := strings.Split(xff, ",")
+			idx := len(parts) - cfg.TrustedProxyHops
+			if idx >= 0 && idx < len(parts) {
+				if ip := parseValidIP(parts[idx]); ip != "" {
+					return ip
+				}
+			}
+		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err == nil {
-		return host
+
+	if ip := parseValidIP(r.RemoteAddr); ip != "" {
+		return ip
 	}
-	return r.RemoteAddr
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func parseValidIP(raw string) string {
+	if strings.ContainsAny(raw, "\r\n") {
+		return ""
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		return ip.String()
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		if ip := net.ParseIP(host); ip != nil {
+			return ip.String()
+		}
+	}
+	return ""
 }

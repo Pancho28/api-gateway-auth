@@ -119,12 +119,28 @@ Para mantener el Gateway 100% agnóstico a la lógica de negocio de los servicio
      - `X-User-Role`
      - `X-Scopes`
      - `X-Request-Id`
-   - **Regla de Blindaje:** Incluso si un administrador agregara por error una de estas cabeceras dentro de `passthrough_headers` en el `.env`, el Gateway **jamás** conservará el valor enviado por el cliente. Siempre las purga primero.
+     - `X-Bff-Trust-Secret`
+     - `X-Forwarded-Client-Ip`
+   - **Regla de Blindaje:** Incluso si un administrador agregara por error una de estas cabeceras dentro de `passthrough_headers` en el `.env`, el Gateway **jamás** conservará el valor enviado por el cliente. Siempre las purga primero y las dos últimas tampoco se reenvían aguas abajo.
 
 3. **Fase 3 — Inyección Fidedigna hacia el Microservicio:**
    - Si el servicio tiene `api_key`, se inyecta `X-Internal-Api-Key`.
    - Si la petición cuenta con una sesión autenticada válida, el Gateway inyecta `X-User-Id` (UUIDv4 inmutable), `X-User-Email`, `X-User-Role` (`"user"` o `"admin"`), `X-Client-Id` y `X-Scopes`.
    - Si la petición accede por una ruta pública (`public_paths` o `allow_anonymous`) sin token, las cabeceras `X-User-*` quedan completamente ausentes.
+
+### 4.1. Resolución Segura de IP y Canal BFF Confiable (`RATE LIMITER`)
+
+Para evitar bloqueos cruzados cuando un frontend actúa como BFF server-side (ej. Next.js en Railway compartiendo IP única hacia el Gateway) e impedir la evasión mediante *Header Spoofing* en llamadas directas:
+
+1. **Variables de Entorno:**
+   - `BFF_TRUST_SECRET`: Array JSON de claves secretas compartidas entre BFFs confiables y el Gateway (ej. `["clave_1", "clave_2"]` para permitir rotación sin caída; si no inicia con `[` se interpreta como una única clave literal). Se compara en tiempo constante (`crypto/subtle.ConstantTimeCompare`).
+   - `TRUSTED_PROXY_HOPS`: Número entero de proxies confiables delante del Gateway (por defecto `0` para local/directo; `1` en Railway detrás de Railway Edge).
+2. **Prioridad de Clave en Redis (`internal/api/middleware/rate_limit.go`):**
+   - **Petición autenticada (JWT válido):** `rate_limit:user:<email>`.
+   - **Petición anónima / login / register (`rate_limit:ip:<ip>`):**
+     1. **Canal BFF Confiable:** Si `BFF_TRUST_SECRET` está configurado, `X-Bff-Trust-Secret` coincide en tiempo constante y `X-Forwarded-Client-Ip` es una IP válida (`net.ParseIP`, sin caracteres CRLF), se utiliza esa IP. Si el secreto falta o no coincide, se ignora `X-Forwarded-Client-Ip` (sin devolver `401` para no afectar clientes directos).
+     2. **Proxy Confiable (`TRUSTED_PROXY_HOPS > 0`):** Se toma la IP en la posición `len(parts) - TRUSTED_PROXY_HOPS` contando desde la derecha en `X-Forwarded-For` (validada con `net.ParseIP`), ignorando valores falsificados inyectados a la izquierda.
+     3. **Fallback Directo:** Host real de `r.RemoteAddr` (sin mutación previa por `X-Real-IP` ni `True-Client-IP`).
 
 ---
 

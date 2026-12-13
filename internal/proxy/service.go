@@ -44,12 +44,14 @@ var hopByHopHeaders = map[string]bool{
 // Cabeceras reservadas de autoridad que son propiedad exclusiva del API Gateway
 // y JAMÁS pueden ser enviadas o suplantadas por el cliente (incluso si estuvieran en passthrough_headers)
 var reservedAuthorityHeaders = map[string]bool{
-	"x-internal-api-key": true,
-	"x-user-id":          true,
-	"x-user-email":       true,
-	"x-user-role":        true,
-	"x-scopes":           true,
-	"x-request-id":       true,
+	"x-internal-api-key":    true,
+	"x-user-id":             true,
+	"x-user-email":          true,
+	"x-user-role":           true,
+	"x-scopes":              true,
+	"x-request-id":          true,
+	"x-bff-trust-secret":    true,
+	"x-forwarded-client-ip": true,
 }
 
 // CachedResponse estructura para almacenar respuestas de peticiones GET en Redis
