@@ -29,7 +29,6 @@ func SetupRouter(
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.SetupCORS(cfg))
 	r.Use(chimiddleware.RequestID)
-	r.Use(chimiddleware.RealIP)
 	r.Use(chimiddleware.Logger)
 
 	// Manejadores globales de errores de enrutamiento
@@ -45,7 +44,7 @@ func SetupRouter(
 	})
 
 	// Rate Limiter distribuido en Redis
-	rateLimiter := middleware.NewRateLimiter(rdb)
+	rateLimiter := middleware.NewRateLimiter(rdb, cfg)
 
 	// Servicios y Handlers
 	authService := auth.NewService(db, rdb, cfg)

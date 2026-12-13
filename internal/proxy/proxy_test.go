@@ -533,3 +533,40 @@ func TestProxyServicePublicPathsByMethodAndExactMatch(t *testing.T) {
 	svc.ForwardRequest(recAdmin, reqAdmin, "reservas/api/v1/restaurants/admin", nil)
 	assert.Equal(t, http.StatusUnauthorized, recAdmin.Code)
 }
+
+func TestProxyServiceStripsBffTrustHeadersEvenIfInPassthrough(t *testing.T) {
+	var receivedHeaders http.Header
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedHeaders = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+
+	cfg := &config.Config{
+		Microservices: map[string]config.ServiceConfig{
+			"reservas": {
+				URL:                backend.URL,
+				APIKey:             "key-123",
+				AllowedClients:     []string{"reservasmanager"},
+				AllowAnonymous:     true,
+				PassthroughHeaders: []string{"X-Bff-Trust-Secret", "X-Forwarded-Client-Ip", "X-Timezone"},
+			},
+		},
+	}
+
+	svc := NewService(cfg, redis.NewInMemoryClient())
+	req := httptest.NewRequest(http.MethodGet, "/reservas/api/v1/marketplace", nil)
+	req.Header.Set("X-Client-Id", "reservasmanager")
+	req.Header.Set("X-Bff-Trust-Secret", "top-secret-bff")
+	req.Header.Set("X-Forwarded-Client-Ip", "203.0.113.10")
+	req.Header.Set("X-Timezone", "America/Bogota")
+
+	rec := httptest.NewRecorder()
+	svc.ForwardRequest(rec, req, "reservas/api/v1/marketplace", nil)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NotNil(t, receivedHeaders)
+	assert.Empty(t, receivedHeaders.Get("X-Bff-Trust-Secret"), "X-Bff-Trust-Secret jamás debe llegar al microservicio")
+	assert.Empty(t, receivedHeaders.Get("X-Forwarded-Client-Ip"), "X-Forwarded-Client-Ip jamás debe llegar al microservicio")
+	assert.Equal(t, "America/Bogota", receivedHeaders.Get("X-Timezone"))
+}

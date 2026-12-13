@@ -7,8 +7,13 @@ Este documento consolida el backlog técnico, tareas pendientes, pruebas y despl
 
 ---
 
-## 🚀 Pendientes Activos & Mejoras Detectadas *(Actualizado: 2026-11-14)*
+## 🚀 Pendientes Activos & Mejoras Detectadas *(Actualizado: 2026-12-13)*
 
+- [ ] **Evaluar estrategia de `ORIGIN` (CORS global vs. por servicio o BFF)**:
+  - Analizar viabilidad entre dejar `ORIGIN` en comodín (`*`) cuando todos los frontends consumen vía BFF servidor-a-servidor, restringirlo a un arreglo explícito de dominios públicos autorizados (`ORIGIN='["https://..."]'`), o soportar `allowed_origins` por entrada dentro de `MICROSERVICES` si en el futuro se incorporan SPAs sin BFF.
+- [ ] **Verificación Automática de HealthChecks de Microservicios al Arranque (`cmd/gateway/main.go`)**:
+  - Al iniciar el Gateway, ejecutar una comprobación asíncrona (no bloqueante, con timeout corto de `3s–5s` e inyectando `X-Internal-Api-Key` de cada servicio) contra el endpoint de salud de todos los servicios declarados en `MICROSERVICES` (propiedad opcional `health_path` en `ServiceConfig` con fallback por defecto a `/api/v1/health`).
+  - Registrar en logs el estado y latencia de cada upstream (ej. `[UPSTREAM HEALTH] ✅ reservas -> 200 OK (14ms)` o `⚠️ WARN` con detalle si alguno está caído o inalcanzable por red interna) para confirmar de un vistazo que toda la malla está operativa tras cada deploy.
 - [ ] **Configuración Cloud-Native y Validación Fail-Fast al Arranque**:
   - Soportar `DB_SSLMODE` configurable en `internal/config/config.go` (actualmente fijo en `?sslmode=disable`) y parseo opcional de `DATABASE_URL` / `REDIS_URL`.
   - Validar en `config.Load()` que `SECRET_KEY` esté definida (no vacía) antes de levantar el servidor en producción.
@@ -76,6 +81,7 @@ Este documento consolida el backlog técnico, tareas pendientes, pruebas y despl
 
 ## ✅ Histórico de Tareas Completadas *(Más reciente arriba)*
 
+- [x] **[CRÍTICO] Trusted BFF Client IP y Anti-Spoofing en `RateLimiter` (Fase 1 — `api-gateway-auth`)** *(Cerrado: 2026-12-13)*: Añadido `BFF_TRUST_SECRET` (JSON array `["..."]` con comparación constante) y `TRUSTED_PROXY_HOPS` (`0` por defecto, lectura desde la derecha de `X-Forwarded-For`) en `internal/config/config.go`; refactorizado `resolveClientIP` en `internal/api/middleware/rate_limit.go` validando `X-Bff-Trust-Secret` + `X-Forwarded-Client-Ip` (`net.ParseIP`), eliminado `chimiddleware.RealIP` en `internal/api/router.go` y blindadas `X-Bff-Trust-Secret` y `X-Forwarded-Client-Ip` en `reservedAuthorityHeaders` (`internal/proxy/service.go`). Queda pendiente Fase 2 en `reservas-frontend` y carga de variables en Railway.
 - [x] **Caché GET Opt-In (`cache_ttl_seconds`), `public_paths` Granulares y Rate Limit Configurable** *(Cerrado: 2026-11-16)*: Añadido `cache_ttl_seconds` en `ServiceConfig` (opt-in, default `0`) con inclusión de `passthrough_headers` en `generateCacheKey` (`internal/proxy/service.go`), soporte de método HTTP opcional y sufijo exacto `$` en `IsRequestPublic` (`internal/config/config.go`), y `RATE_LIMIT_PROXY_PER_MINUTE` (default `300`) en `internal/api/router.go`; validado con `go test -count=1 ./...` al 100% en verde.
 - [x] **Despliegue en Producción en Railway (`api-gateway-auth` + Bot Telegram `asistente-citas`)** *(Cerrado: 2026-11-14)*: Servicio desplegado y validado en Railway mediante `Dockerfile`, conectado a PostgreSQL y Redis gestionados con variables de entorno de producción (`MICROSERVICES`, `ORIGIN`, timeouts HTTP y secretos), operando correctamente junto al microservicio `asistente-citas`.
 - [x] **Timeouts Configurables por Microservicio (`timeout_seconds`)** *(Cerrado: 2026-11-13)*: Soporte de `timeout_seconds` opcional en `ServiceConfig` (`internal/config/config.go`, default `15s`) aplicado mediante `context.WithTimeout` por petición en `internal/proxy/service.go`, permitiendo extender tiempos de espera en servicios con IA como `asistente-citas`.

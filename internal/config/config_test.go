@@ -255,3 +255,46 @@ func TestServiceConfigPublicPathsGranularAndCacheAndRateLimit(t *testing.T) {
 	assert.Equal(t, 450, cfgCustom.ProxyRateLimitPerMinute())
 	assert.Equal(t, 30*time.Second, cfgCustom.Microservices["reservas"].CacheTTL())
 }
+
+func TestConfigBffTrustSecretsAndTrustedProxyHops(t *testing.T) {
+	// 1. Valores por defecto cuando no están configuradas
+	os.Unsetenv("BFF_TRUST_SECRET")
+	os.Unsetenv("TRUSTED_PROXY_HOPS")
+	cfgDefault, err := Load()
+	require.NoError(t, err)
+	assert.Empty(t, cfgDefault.BffTrustSecrets)
+	assert.Equal(t, 0, cfgDefault.TrustedProxyHops)
+	assert.False(t, cfgDefault.IsTrustedBffSecret("cualquier-secreto"))
+
+	// 2. JSON array con múltiples claves (rotación / múltiples BFFs) + espacios vacíos ignorados
+	os.Setenv("BFF_TRUST_SECRET", `["clave_uno", " clave_dos ", ""]`)
+	os.Setenv("TRUSTED_PROXY_HOPS", "1")
+	defer func() {
+		os.Unsetenv("BFF_TRUST_SECRET")
+		os.Unsetenv("TRUSTED_PROXY_HOPS")
+	}()
+
+	cfgArray, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"clave_uno", "clave_dos"}, cfgArray.BffTrustSecrets)
+	assert.Equal(t, 1, cfgArray.TrustedProxyHops)
+	assert.True(t, cfgArray.IsTrustedBffSecret("clave_uno"))
+	assert.True(t, cfgArray.IsTrustedBffSecret("clave_dos"))
+	assert.False(t, cfgArray.IsTrustedBffSecret("clave_incorrecta"))
+	assert.False(t, cfgArray.IsTrustedBffSecret(""))
+
+	// 3. String único sin corchetes NO debe dividirse por comas
+	os.Setenv("BFF_TRUST_SECRET", "clave,con,coma")
+	os.Setenv("TRUSTED_PROXY_HOPS", "-3")
+	cfgSingle, err := Load()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"clave,con,coma"}, cfgSingle.BffTrustSecrets)
+	assert.Equal(t, 0, cfgSingle.TrustedProxyHops, "Valores negativos de TRUSTED_PROXY_HOPS deben limitarse a 0")
+	assert.True(t, cfgSingle.IsTrustedBffSecret("clave,con,coma"))
+	assert.False(t, cfgSingle.IsTrustedBffSecret("clave"))
+
+	// 4. JSON array malformado debe retornar error en Load()
+	os.Setenv("BFF_TRUST_SECRET", `["sin-cerrar`)
+	_, errInvalid := Load()
+	assert.Error(t, errInvalid)
+}
